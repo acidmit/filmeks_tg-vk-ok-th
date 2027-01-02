@@ -867,11 +867,12 @@ def main():
     footer = f'\n\n👉 <a href="{article["url"]}">Читать статью на Filmeks.ru</a>'
     final_caption = trim_caption(post_body, footer)
 
-    send_to_telegram(final_caption, image_url)
+    cover_jpg = prepare_cover_16_9(image_url)
+    send_to_telegram(final_caption, cover_jpg)
     send_to_threads(post_body, article["url"], image_url)
 
     social_text = html_to_plain_social_text(post_body, article["url"])
-    send_to_vk(social_text, article["url"], image_url)
+    send_to_vk(social_text, article["url"], cover_jpg)
     send_to_ok(social_text, article["url"])
 
     used_categories.append(selected_cat)
