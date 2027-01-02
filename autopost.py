@@ -6,6 +6,8 @@ import random
 import hashlib
 import requests
 from bs4 import BeautifulSoup
+from io import BytesIO
+from PIL import Image
 
 SITE_BASE = "https://filmeks." + "ru"
 BLOG_MAP_URL = f"{SITE_BASE}/karta-bloga/"
