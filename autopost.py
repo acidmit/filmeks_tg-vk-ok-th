@@ -601,40 +601,47 @@ def html_to_plain_social_text(html_caption, article_url):
     plain = re.sub(r"<[^>]+>", "", html_caption).strip()
     return f"{plain}\n\n👉 Читать полностью на Filmeks.ru: {article_url}"
 
-def send_to_telegram(caption, image_url):
-    if image_url:
+def prepare_cover_16_9(image_url):
+    if not image_url:
+        return None
+    try:
+        resp = requests.get(image_url, headers=HEADERS, timeout=20)
+        if not resp.ok:
+            return None
+        im = Image.open(BytesIO(resp.content)).convert("RGB")
+        w, h = im.size
+        target_ratio = 16 / 9
+        if w / h > target_ratio:
+            nw = int(h * target_ratio)
+            im = im.crop(((w - nw) // 2, 0, (w + nw) // 2, h))
+        else:
+            nh = int(w / target_ratio)
+            im = im.crop((0, (h - nh) // 2, w, (h + nh) // 2))
+        if im.width > 1280:
+            im = im.resize((1280, 720), Image.Resampling.LANCZOS)
+        out = BytesIO()
+        im.save(out, format="JPEG", quality=92)
+        return out.getvalue()
+    except Exception as e:
+        print(f"Ошибка подготовки обложки: {e}", flush=True)
+        return None
+
+def send_to_telegram(caption, jpg_bytes):
+    if jpg_bytes:
         tg_url = f"{TG_API_BASE}/sendPhoto"
-        res = requests.post(
+        res_file = requests.post(
             tg_url,
             data={
                 "chat_id": CHAT_ID,
-                "photo": image_url,
                 "caption": caption,
                 "parse_mode": "HTML"
             },
-            timeout=20
+            files={"photo": ("cover.jpg", jpg_bytes, "image/jpeg")},
+            timeout=30
         )
-        if res.ok:
+        if res_file.ok:
             return
-
-        try:
-            img_resp = requests.get(image_url, headers=HEADERS, timeout=20)
-            if img_resp.ok:
-                files = {"photo": ("cover.jpg", img_resp.content)}
-                res_file = requests.post(
-                    tg_url,
-                    data={
-                        "chat_id": CHAT_ID,
-                        "caption": caption,
-                        "parse_mode": "HTML"
-                    },
-                    files=files,
-                    timeout=30
-                )
-                if res_file.ok:
-                    return
-        except Exception:
-            pass
+        print(f"Не удалось отправить фото в Telegram ({res_file.status_code}), пробуем текстом.", flush=True)
 
     tg_msg_url = f"{TG_API_BASE}/sendMessage"
     res_msg = requests.post(
@@ -749,69 +756,30 @@ def send_to_threads(html_caption, article_url, image_url):
     except Exception as e:
         print(f"Сбой при отправке в Threads: {e}", flush=True)
 
-def send_to_vk(plain_text, article_url, image_url):
+def send_to_vk(plain_text, article_url, jpg_bytes):
     if not (VK_GROUP_ID and VK_ACCESS_TOKEN):
         return
-
+    api = f"{VK_API_HOST}/method"
+    auth = {"access_token": VK_ACCESS_TOKEN, "v": "5.199"}
     try:
-        attachments = [article_url]
-
-        if image_url:
-            img_resp = requests.get(image_url, headers=HEADERS, timeout=20)
-            if img_resp.ok:
-                up_srv = requests.get(
-                    f"{VK_API_HOST}/method/photos.getWallUploadServer",
-                    params={
-                        "group_id": VK_GROUP_ID,
-                        "access_token": VK_ACCESS_TOKEN,
-                        "v": "5.199"
-                    },
-                    timeout=15
-                ).json()
-                upload_url = up_srv.get("response", {}).get("upload_url")
-                if upload_url:
-                    up_res = requests.post(
-                        upload_url,
-                        files={"photo": ("cover.jpg", img_resp.content, "image/jpeg")},
-                        timeout=25
-                    ).json()
-                    if up_res.get("photo"):
-                        saved = requests.post(
-                            f"{VK_API_HOST}/method/photos.saveWallPhoto",
-                            data={
-                                "group_id": VK_GROUP_ID,
-                                "photo": up_res["photo"],
-                                "server": up_res["server"],
-                                "hash": up_res["hash"],
-                                "access_token": VK_ACCESS_TOKEN,
-                                "v": "5.199"
-                            },
-                            timeout=15
-                        ).json()
-                        items = saved.get("response", [])
-                        if items:
-                            photo_id = f"photo{items[0]['owner_id']}_{items[0]['id']}"
-                            attachments.insert(0, photo_id)
-
-        wall_res = requests.post(
-            f"{VK_API_HOST}/method/wall.post",
-            data={
-                "owner_id": f"-{VK_GROUP_ID}",
-                "from_group": 1,
-                "message": plain_text,
-                "attachments": ",".join(attachments),
-                "access_token": VK_ACCESS_TOKEN,
-                "v": "5.199"
-            },
-            timeout=20
-        ).json()
-
-        if "error" in wall_res:
-            print(f"Ошибка ВК: {wall_res['error']}", flush=True)
-        else:
-            print("Успешно опубликовано в ВКонтакте со ссылкой.", flush=True)
+        att = []
+        if jpg_bytes:
+            srv = requests.get(f"{api}/photos.getWallUploadServer", params={**auth, "group_id": VK_GROUP_ID}, timeout=15).json()
+            u = srv.get("response", {}).get("upload_url")
+            if u:
+                up = requests.post(u, files={"photo": ("cover.jpg", jpg_bytes, "image/jpeg")}, timeout=25).json()
+                sv = requests.post(f"{api}/photos.saveWallPhoto", data={**auth, "group_id": VK_GROUP_ID, "photo": up.get("photo"), "server": up.get("server"), "hash": up.get("hash")}, timeout=15).json()
+                res = sv.get("response", [])
+                if res:
+                    att.append(f"photo{res[0]['owner_id']}_{res[0]['id']}")
+                else:
+                    print(f"Ошибка фото ВК: {sv}", flush=True)
+        if not att:
+            att.append(article_url)
+        w = requests.post(f"{api}/wall.post", data={**auth, "owner_id": f"-{VK_GROUP_ID}", "from_group": 1, "message": plain_text, "attachments": ",".join(att)}, timeout=20).json()
+        print(f"Ошибка ВК: {w['error']}" if "error" in w else "Успешно опубликовано в ВК.", flush=True)
     except Exception as e:
-        print(f"Сбой при отправке в ВК: {e}", flush=True)
+        print(f"Сбой ВК: {e}", flush=True)
 
 def send_to_ok(plain_text, article_url):
     if not (OK_GROUP_ID and OK_APP_KEY and OK_SECRET_KEY and OK_ACCESS_TOKEN):
