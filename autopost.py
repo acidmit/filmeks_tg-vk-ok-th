@@ -759,27 +759,21 @@ def send_to_threads(html_caption, article_url, image_url):
 def send_to_vk(plain_text, article_url, jpg_bytes):
     if not (VK_GROUP_ID and VK_ACCESS_TOKEN):
         return
-    api = f"{VK_API_HOST}/method"
-    auth = {"access_token": VK_ACCESS_TOKEN, "v": "5.199"}
-    try:
-        att = []
-        if jpg_bytes:
-            srv = requests.get(f"{api}/photos.getWallUploadServer", params={**auth, "group_id": VK_GROUP_ID}, timeout=15).json()
-            u = srv.get("response", {}).get("upload_url")
-            if u:
-                up = requests.post(u, files={"photo": ("cover.jpg", jpg_bytes, "image/jpeg")}, timeout=25).json()
-                sv = requests.post(f"{api}/photos.saveWallPhoto", data={**auth, "group_id": VK_GROUP_ID, "photo": up.get("photo"), "server": up.get("server"), "hash": up.get("hash")}, timeout=15).json()
-                res = sv.get("response", [])
-                if res:
-                    att.append(f"photo{res[0]['owner_id']}_{res[0]['id']}")
-                else:
-                    print(f"Ошибка фото ВК: {sv}", flush=True)
-        if not att:
-            att.append(article_url)
-        w = requests.post(f"{api}/wall.post", data={**auth, "owner_id": f"-{VK_GROUP_ID}", "from_group": 1, "message": plain_text, "attachments": ",".join(att)}, timeout=20).json()
-        print(f"Ошибка ВК: {w['error']}" if "error" in w else "Успешно опубликовано в ВК.", flush=True)
-    except Exception as e:
-        print(f"Сбой ВК: {e}", flush=True)
+    api, auth, att = f"{VK_API_HOST}/method", {"access_token": VK_ACCESS_TOKEN, "v": "5.199"}, []
+    if jpg_bytes:
+        for srv_m, save_m, pfx in [("photos.getWallUploadServer", "photos.saveWallPhoto", "photo"), ("docs.getWallUploadServer", "docs.save", "doc")]:
+            srv = requests.get(f"{api}/{srv_m}", params={**auth, "group_id": VK_GROUP_ID}, timeout=15).json()
+            if "upload_url" not in srv.get("response", {}):
+                print(f"ВК {srv_m}: {srv}", flush=True)
+                continue
+            up = requests.post(srv["response"]["upload_url"], files={"photo" if pfx == "photo" else "file": ("c.jpg", jpg_bytes, "image/jpeg")}, timeout=25).json()
+            sv = requests.post(f"{api}/{save_m}", data={**auth, "group_id": VK_GROUP_ID, **up}, timeout=15).json().get("response")
+            item = (sv[0] if isinstance(sv, list) else sv.get("doc")) if sv else None
+            if item:
+                att.append(f"{pfx}{item['owner_id']}_{item['id']}")
+                break
+    res = requests.post(f"{api}/wall.post", data={**auth, "owner_id": f"-{VK_GROUP_ID}", "from_group": 1, "message": plain_text, "attachments": ",".join(att or [article_url])}, timeout=20).json()
+    print(f"Ошибка ВК: {res['error']}" if "error" in res else "Успешно опубликовано в ВК.", flush=True)
 
 def send_to_ok(plain_text, article_url):
     if not (OK_GROUP_ID and OK_APP_KEY and OK_SECRET_KEY and OK_ACCESS_TOKEN):
